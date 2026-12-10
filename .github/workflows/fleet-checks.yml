@@ -1,6 +1,7 @@
-# Reusable fleet checks: the changelog fragment check, the dead-path
-# ratchet (#1561), and the docs-only closing check (#2031). Callers add a short stub; the logic, its suites and this
-# body live here, once, so a change reaches every caller in one merge.
+# Reusable fleet checks: the changelog fragment check, the dead-path ratchet
+# (#1561) and the docs-only closing check (#2031). Callers add a short stub;
+# the logic, its suites and this body live here, once, so a change reaches
+# every caller in one merge.
 #
 # The code in scripts/fleet-checks/ is written and tested in the operations
 # repo and published here byte for byte by its publish.sh: never hand-edit it
@@ -123,8 +124,8 @@ jobs:
         run: node .fleet-checks/scripts/fleet-checks/cli.js changelog check --base "$BASE_SHA" --head "$HEAD_SHA" --author "$PR_AUTHOR"
 
       # Rides in this job rather than its own, so it costs no runner start: a PR
-      # that changes code is judged from the diff alone and reads nothing. The
-      # token reaches this step only, through env. Runs even when a step above
+      # that changes code is judged from the diff alone and reads nothing. No
+      # other step is handed the token in env. Runs even when a step above
       # failed, so one run reports every check.
       - name: Docs-only closes
         if: success() || failure()
