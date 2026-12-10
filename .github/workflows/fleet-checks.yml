@@ -1,6 +1,7 @@
-# Reusable fleet checks: the changelog fragment check and the dead-path
-# ratchet (#1561). Callers add a short stub; the logic, its suites and this
-# body live here, once, so a change reaches every caller in one merge.
+# Reusable fleet checks: the changelog fragment check, the dead-path ratchet
+# (#1561) and the docs-only closing check (#2031). Callers add a short stub;
+# the logic, its suites and this body live here, once, so a change reaches
+# every caller in one merge.
 #
 # The code in scripts/fleet-checks/ is written and tested in the operations
 # repo and published here byte for byte by its publish.sh: never hand-edit it
@@ -18,12 +19,23 @@
 #               against the caller's committed .github/dead-paths-baseline.json, keyed
 #               by target. A new one fails; so does a fixed one, until the baseline is
 #               regenerated in the same PR. Existing dead paths are never swept (#1555, D7).
+#   docs-closes A PR whose every changed path is documentation fails when GitHub has
+#               registered it as closing a `type:feature` issue: a docs PR uses `Refs`
+#               on a build ticket, so the build stays in the queue (#2031). The rule
+#               and what it cannot see: the header of docs-closes.js.
 #
 # Node is installed here, so a caller in any language needs nothing of its own.
 #
-# ⚠️ CALLER CONTRACT: `edited` must be in the stub's pull_request types, or a
-# `Changelog: none` line added to the body never re-runs the check. The stub
-# is in AGENTS.md.
+# ⚠️ CALLER CONTRACT, two parts. The stub is in AGENTS.md.
+#   - `edited` must be in the stub's pull_request types: a `Changelog: none` line
+#     added to the body, and a closing keyword added or removed, change nothing
+#     else, so without it neither check re-runs. A Development-sidebar link fires
+#     no event at all; re-run the job after changing one.
+#   - The stub's `permissions:` must grant `pull-requests: read` and `issues: read`
+#     beside `contents: read`. A called job cannot exceed its caller's token, and
+#     GitHub refuses to START a job that asks for more, so a stub without them
+#     fails the whole run, every check in it, not only docs-closes. Callers first,
+#     then this body.
 
 name: fleet checks
 
@@ -58,6 +70,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read   # docs-closes: the PR's registered closing references
+      issues: read          # docs-closes: each closed issue's labels
     concurrency:
       group: fleet-checks-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -109,7 +123,21 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node .fleet-checks/scripts/fleet-checks/cli.js changelog check --base "$BASE_SHA" --head "$HEAD_SHA" --author "$PR_AUTHOR"
 
-      # Runs even when a step above failed, so one run reports both checks.
+      # Rides in this job rather than its own, so it costs no runner start: a PR
+      # that changes code is judged from the diff alone and reads nothing. No
+      # other step is handed the token in env. Runs even when a step above
+      # failed, so one run reports every check.
+      - name: Docs-only closes
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .fleet-checks/scripts/fleet-checks/cli.js docs-closes --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR_NUMBER"
+
+      # Runs even when a step above failed, so one run reports every check.
       - name: Dead paths
         if: success() || failure()
         run: node .fleet-checks/scripts/fleet-checks/cli.js dead-paths
