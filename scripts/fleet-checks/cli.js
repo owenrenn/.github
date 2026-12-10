@@ -23,6 +23,11 @@
  *                                    the repo's .github/dead-paths-baseline.json, both ways
  *   cli.js dead-paths --write-baseline   record today's dead targets (adoption, or after a fix)
  *   cli.js dead-paths --all          list every dead path; exit 1 if there is any
+ *   cli.js docs-closes --base <ref> [--head <ref>] --pr <N> [--repo owner/name]
+ *                                    a docs-only PR may not close a type:feature ticket
+ *                                    (docs-closes.js); reads the closing references through
+ *                                    GitHub's GraphQL API with $GH_TOKEN or $GITHUB_TOKEN, the
+ *                                    repository from $GITHUB_REPOSITORY, the PR body from $PR_BODY
  *
  * Common: --root <dir> (default: cwd). Exit 0 clean · 1 findings · 2 could not run.
  *
@@ -35,9 +40,10 @@ const path = require("node:path");
 const cl = require("./changelog.js");
 const dp = require("./dead-paths.js");
 const security = require("./security.js");
+const docsCloses = require("./docs-closes.js");
 
-/** The GitHub reads `changelog release` makes; main() takes others so a suite can stand in for GitHub. */
-const DEFAULT_READERS = { alerts: security.readFixedAlerts, body: security.readPrBody };
+/** The GitHub reads `changelog release` and `docs-closes` make; main() takes others so a suite can stand in for GitHub. */
+const DEFAULT_READERS = { alerts: security.readFixedAlerts, body: security.readPrBody, closingRefs: docsCloses.readClosingRefs };
 const { CONFIG_PATH, loadConfig, ConfigError } = require("./config.js");
 
 class UsageError extends Error {}
@@ -221,6 +227,39 @@ function deadPaths(flags, root, cfg) {
   return failed ? 1 : 0;
 }
 
+/**
+ * A docs-only PR may not close a build ticket (#2031). Async, because it reads
+ * GitHub; every other command stays synchronous. Exit 0 pass · 1 a build
+ * ticket closed · 2 could not tell.
+ */
+async function docsClosesCheck(flags, root, readers) {
+  if (!flags.base || !flags.pr) throw new UsageError("docs-closes --base <ref> [--head <ref>] --pr <N> [--repo owner/name]");
+  const head = flags.head ?? "HEAD";
+  const paths = cl.prChanges(root, flags.base, head).map((c) => c.path);
+  const repo = flags.repo ?? process.env.GITHUB_REPOSITORY ?? "";
+  const body = process.env.PR_BODY ?? "";
+  let read = null;
+  let readError = null;
+  // The read is made only when it can change the verdict: a PR that changes code passes without one.
+  if (cl.isDocsOnly(paths)) {
+    const once = () => readers.closingRefs({
+      repo, pr: flags.pr, token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN,
+      ...(process.env.GITHUB_GRAPHQL_URL ? { url: process.env.GITHUB_GRAPHQL_URL } : {}),
+    });
+    try {
+      read = await docsCloses.settledRead({ read: once, body, sleep: readers.sleep, log: (m) => console.log(`note: ${m}`) });
+    } catch (e) {
+      readError = String(e?.message ?? e).split("\n")[0];
+    }
+  }
+  const r = docsCloses.judge({ paths, read, readError, body, repo });
+  for (const n of r.notices) console.log(`note: ${n}`);
+  for (const w of r.warnings) { console.error(`warning: ${w}`); annotate("warning", w); }
+  for (const e of r.errors) { console.error(`error: ${e}`); annotate("error", e); }
+  console.log(`docs-closes: ${r.verdict}`);
+  return { pass: 0, fail: 1, unknown: 2 }[r.verdict];
+}
+
 function main(argv, readers = DEFAULT_READERS) {
   const { pos, flags } = parseArgs(argv);
   const root = path.resolve(flags.root ?? process.cwd());
@@ -228,19 +267,20 @@ function main(argv, readers = DEFAULT_READERS) {
   const [cmd, sub, ...rest] = pos;
   if (cmd === "changelog") return changelog(sub, rest, flags, root, cfg, readers);
   if (cmd === "dead-paths") return deadPaths(flags, root, cfg);
-  throw new UsageError("usage: cli.js changelog <release|print|check|lint|enabled> … | cli.js dead-paths …");
+  if (cmd === "docs-closes") return docsClosesCheck(flags, root, { ...DEFAULT_READERS, ...readers });
+  throw new UsageError("usage: cli.js changelog <release|print|check|lint|enabled> … | cli.js dead-paths … | cli.js docs-closes …");
 }
 
 if (require.main === module) {
-  let code;
-  try {
-    code = main(process.argv.slice(2));
-  } catch (e) {
-    // "Could not run" is its own exit code so a caller never reads a crash as a finding, or as clean.
+  // "Could not run" is its own exit code so a caller never reads a crash as a finding, or as clean.
+  const fail = (e) => {
     console.error(e instanceof UsageError || e instanceof ConfigError ? `fleet-checks: ${e.message}` : `fleet-checks: could not run — ${e.stack || e}`);
-    code = 2;
-  }
-  process.exitCode = code;
+    return 2;
+  };
+  // `docs-closes` answers with a promise; the other commands answer at once.
+  let pending;
+  try { pending = Promise.resolve(main(process.argv.slice(2))); } catch (e) { pending = Promise.resolve(fail(e)); }
+  pending.then((code) => { process.exitCode = code; }, (e) => { process.exitCode = fail(e); });
 }
 
 module.exports = { main, parseArgs };
